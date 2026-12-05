@@ -36,6 +36,50 @@ CREATE TABLE IF NOT EXISTS metrics (
 ) STRICT;
 `;
 
+const READINESS_SCHEMA = `
+ALTER TABLE revisions ADD COLUMN readiness INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE revisions ADD COLUMN revoked_digest TEXT;
+CREATE TABLE IF NOT EXISTS readiness_attestations (
+  digest TEXT PRIMARY KEY,
+  serial INTEGER NOT NULL REFERENCES revisions(serial),
+  policy_digest TEXT NOT NULL,
+  profile TEXT NOT NULL,
+  name TEXT NOT NULL,
+  addresses TEXT NOT NULL,
+  ready_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  issued_at INTEGER NOT NULL,
+  issuer TEXT NOT NULL,
+  registered_at INTEGER NOT NULL,
+  signed TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS readiness_by_service
+  ON readiness_attestations(serial, profile, name);
+CREATE TABLE IF NOT EXISTS readiness_withdrawals (
+  digest TEXT PRIMARY KEY,
+  serial INTEGER NOT NULL REFERENCES revisions(serial),
+  policy_digest TEXT NOT NULL,
+  profile TEXT NOT NULL,
+  name TEXT NOT NULL,
+  attestation TEXT NOT NULL REFERENCES readiness_attestations(digest),
+  reason TEXT NOT NULL,
+  issuer TEXT NOT NULL,
+  stopped_at INTEGER NOT NULL,
+  registered_at INTEGER NOT NULL,
+  signed TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS withdrawal_by_attestation ON readiness_withdrawals(attestation);
+CREATE TABLE IF NOT EXISTS carry_commitments (
+  serial INTEGER NOT NULL REFERENCES revisions(serial),
+  profile TEXT NOT NULL,
+  name TEXT NOT NULL,
+  addresses TEXT NOT NULL,
+  ttl INTEGER NOT NULL,
+  until INTEGER NOT NULL,
+  PRIMARY KEY(serial, profile, name)
+) STRICT;
+`;
+
 function transaction(db, query, work) {
   db.exec(query);
   try {
@@ -60,11 +104,14 @@ export function openRepository(path, name, signer) {
   try {
     db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 2500;');
     const version = db.prepare('PRAGMA user_version').get().user_version;
-    check(version === 0 || version === 1, 'schema_mismatch', 'Unsupported station database version');
+    check([0, 1, 2].includes(version), 'schema_mismatch', 'Unsupported station database version');
     db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
     transaction(db, 'BEGIN IMMEDIATE', () => {
       if (!version) {
         db.exec(SCHEMA + 'PRAGMA user_version = 1;');
+      }
+      if (version < 2) {
+        db.exec(READINESS_SCHEMA + 'PRAGMA user_version = 2;');
       }
       db.prepare(`INSERT INTO station(singleton, name, signer) VALUES (1, ?, ?)
         ON CONFLICT(singleton) DO NOTHING`).run(name, signer);

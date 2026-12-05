@@ -28,7 +28,7 @@ function verifiedRows(q, identity, issues) {
   return results;
 }
 
-function applyEvent(event, found, projected, issues) {
+function applyEvent(event, found, projected, issues, q) {
   if (!found) {
     issues.add('orphan-event');
     return;
@@ -64,6 +64,17 @@ function applyEvent(event, found, projected, issues) {
         issues.add('expiry-event');
       }
       projected.active = null;
+    } else if (event.operation === 'attested' || event.operation === 'attestation-withdrawn') {
+      const table = event.operation === 'attested' ? 'readiness_attestations' : 'readiness_withdrawals';
+      const evidence = q.get(`SELECT * FROM ${table} WHERE digest = ?`, details.digest);
+      if (!evidence || evidence.serial !== event.serial
+        || evidence.policy_digest !== found.digest
+        || (details.profile !== undefined && (evidence.profile !== details.profile
+          || evidence.name !== details.name)) || event.at < evidence.registered_at - 1
+        || event.at > evidence.registered_at + 1
+        || (event.prior_serial !== projected.staged && event.prior_serial !== projected.active)) {
+        issues.add('readiness-event');
+      }
     } else {
       issues.add('unknown-event');
     }
@@ -80,7 +91,7 @@ export function inspectIntegrity(q, identity) {
     const events = q.all('SELECT * FROM changes ORDER BY id');
     const projected = { highWater: 0, active: null, staged: null, lastChange: 0, seen: new Set() };
     for (const event of events) {
-      applyEvent(event, revisions.get(event.serial), projected, issues);
+      applyEvent(event, revisions.get(event.serial), projected, issues, q);
     }
     if (revisions.size !== projected.seen.size) {
       issues.add('missing-stage-event');

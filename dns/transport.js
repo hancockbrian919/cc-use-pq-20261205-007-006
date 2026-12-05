@@ -13,19 +13,20 @@ function processDatagram(station, profile, transport, data, onError) {
     query = parseQuery(data);
   } catch (error) {
     if (error instanceof DnsFormat) {
-      return encodeError(data, error.rcode);
+      return { reply: encodeError(data, error.rcode), decision: null };
     }
     onError(error);
-    return encodeError(data, 2);
+    return { reply: encodeError(data, 2), decision: null };
   }
   if (query === null) {
-    return null;
+    return { reply: null, decision: null };
   }
   try {
-    return encodeReply(query, station.resolve(profile, query, transport), transport);
+    const decision = station.resolve(profile, query, transport);
+    return { reply: encodeReply(query, decision, transport), decision };
   } catch (error) {
     onError(error);
-    return encodeError(data, 2);
+    return { reply: encodeError(data, 2), decision: null };
   }
 }
 
@@ -49,7 +50,7 @@ function tcpSession(socket, answer, onError) {
       if (pending.length - offset < wanted + 2) {
         break;
       }
-      const reply = answer(pending.subarray(offset + 2, offset + 2 + wanted));
+      const reply = answer(pending.subarray(offset + 2, offset + 2 + wanted)).reply;
       offset += wanted + 2;
       if (reply) {
         const sized = Buffer.alloc(2);
@@ -107,7 +108,7 @@ export async function listenProfile(station, profileName, port, onError = consol
     udp.on('error', onError);
     tcp.on('error', onError);
     udp.on('message', (data, source) => {
-      const response = processDatagram(station, profile, 'udp', data, onError);
+      const { reply: response } = processDatagram(station, profile, 'udp', data, onError);
       if (response) {
         udp.send(response, source.port, source.address, (error) => {
           if (error) {

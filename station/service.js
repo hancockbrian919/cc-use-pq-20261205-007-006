@@ -4,24 +4,36 @@ import { preview } from '../policy/preview.js';
 import { explain } from './diagnostic.js';
 import { inspectIntegrity } from './integrity.js';
 import { check, id, timestamp, integer } from '../policy/shape.js';
-import { activate, compareRevisions, describeRevision, expire, information, stage, verifiedActive, withdraw } from './lifecycle.js';
+import {
+  activate, attest, compareRevisions, describeRevision, exposureReport, expire, information,
+  readinessPlan, stage, stop, verifiedActive, withdraw,
+} from './lifecycle.js';
 import { createMetrics, metricsReport } from './metrics.js';
 import { changePage, openRepository } from './repository.js';
 
-export function createStation({ database, name, key, clock = Date.now }) {
+export function createStation({ database, name, key, readinessKeys = [], clock = Date.now }) {
   const identity = { name: id(name, 'station'), key };
+  const keys = readinessKeys.slice();
   const q = openRepository(database, identity.name, keyFingerprint(key));
   const counters = createMetrics(q);
   const now = () => timestamp(clock(), 'clock');
   let compiled;
   let cachedSerial;
   let lastReading = 0;
+
+  function compile(active) {
+    if (!active) {
+      return null;
+    }
+    return loadDirectory(active.document, readinessPlan(q, active.document.serial, active.digest));
+  }
+
   try {
     const state = q.station();
     const active = verifiedActive(q, identity, state.active);
     if (active) {
       cachedSerial = state.active;
-      compiled = loadDirectory(active.document);
+      compiled = loadDirectory(active.document, readinessPlan(q, state.active, active.digest));
     }
   } catch (error) {
     q.close();
@@ -38,7 +50,7 @@ export function createStation({ database, name, key, clock = Date.now }) {
     const advertised = state.active;
     if (advertised !== cachedSerial) {
       const active = verifiedActive(q, identity, advertised);
-      compiled = active && loadDirectory(active.document);
+      compiled = active && compile(active);
       cachedSerial = advertised;
       if (compiled && reading >= compiled.until) {
         if (expire(q, identity, cachedSerial, reading)) {
@@ -47,10 +59,12 @@ export function createStation({ database, name, key, clock = Date.now }) {
           state = q.station();
         }
       }
+    } else if (compiled && compiled.readiness) {
+      compiled = compile(verifiedActive(q, identity, cachedSerial));
     }
     let result;
     if (reading < Math.max(lastReading, state.last_change)) {
-      result = { reason: 'clock-regression', rcode: 2, authoritative: false, addresses: [], ttl: 0 };
+      result = { reason: 'clock-regression', rcode: 2, authoritative: false, addresses: [], ttl: 0, basis: 'none' };
     } else {
       lastReading = reading;
       result = decide(compiled, profile, question, reading);
@@ -61,12 +75,16 @@ export function createStation({ database, name, key, clock = Date.now }) {
 
   return {
     resolve,
-    stage: (raw) => stage(q, identity, raw, now()),
+    stage: (raw) => stage(q, identity, raw, now(), { readiness: keys.length > 0 }),
     activate: (value) => activate(q, identity, value, now()),
+    attest: (raw) => attest(q, identity, keys, raw, now()),
+    stop: (raw) => stop(q, identity, keys, raw, now()),
     withdraw: (value) => withdraw(q, value, now()),
     preview: (at) => preview(compareRevisions(q, identity, timestamp(at, 'preview time'))),
+    exposure: (at) => exposureReport(q, identity, timestamp(at, 'exposure time')),
     revision: (serial) => describeRevision(q, identity, integer(serial, 1, Number.MAX_SAFE_INTEGER, 'serial'), now()),
-    explain: (options) => explain(q, identity, options, now()),
+    explain: (options) => explain(q, identity, options, now(),
+      compiled && cachedSerial === q.station().active ? compiled : null),
     audit: () => inspectIntegrity(q, identity),
     status: () => information(q, identity, now()),
     changes: (after, limit) => changePage(q, integer(after, 0, Number.MAX_SAFE_INTEGER, 'after'),

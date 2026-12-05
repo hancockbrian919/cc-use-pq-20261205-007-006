@@ -28,12 +28,13 @@ export function policy(serial = 1, options = {}) {
   return { version: 1, station: NAME, serial, notBefore, notAfter, profiles, records, ...options };
 }
 
-export function lab(t, { started = true } = {}) {
+export function lab(t, { started = true, readinessKeys = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'station-test-'));
   const database = join(root, 'test.sqlite');
   const keys = generateKeyPairSync('ed25519');
   let time = START;
-  const settings = { database, name: NAME, key: keys.publicKey, clock: () => time };
+  const settings = { database, name: NAME, key: keys.publicKey, readinessKeys,
+    clock: () => time };
   let station = createStation(settings);
   t.after(() => {
     station.close();
@@ -48,8 +49,11 @@ export function lab(t, { started = true } = {}) {
     root, database, keys, settings, envelope,
     get station() { return station; },
     time(value) { time = value; },
-    reopen() {
+    reopen(extra = {}) {
       station.close();
+      for (const [key, value] of Object.entries(extra)) {
+        settings[key] = value;
+      }
       station = createStation(settings);
       return station;
     },

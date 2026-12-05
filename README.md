@@ -41,18 +41,28 @@ npm run acceptance
 node ops/cli.js sign --input policy.json --private-key signer-private.pem > signed.json
 node ops/cli.js stage --database gallery.sqlite --station gallery --public-key signer-public.pem --input signed.json
 node ops/cli.js activate --database gallery.sqlite --station gallery --public-key signer-public.pem --serial 1 --expects none
-node ops/cli.js serve --database gallery.sqlite --station gallery --public-key signer-public.pem --listen visitor:8053
+node ops/cli.js serve --database gallery.sqlite --station gallery --public-key signer-public.pem --readiness-key readiness-public.pem --listen visitor:8053
 node ops/cli.js query --port 8053 --name schedule.public.event.test
 ```
 
 ## 切换、查询和退场
 
 - `stage` 校验签名、解析台名、策略范围和序号，然后保存候选。再次上传同一文件可查到原答复。同序号换文件会失败，小于已接收水位的未知序号也会失败。
-- `preview --at <UTC毫秒>` 对照当前和候选版本，列出授权后缀及目录变化、候选在该时刻可否生效，以及可能中断的名称和地址。预览不提交状态。
-- `activate --serial <候选> --expects <当前或none>` 只在候选有效窗口内生效，要求当前版本仍和操作时的预期一致。值班员可以重试已成功的同一请求。旧版只留历史，无法重新激活。
+- `preview --at <UTC毫秒>` 对照当前和候选版本，列出授权后缀及目录变化、候选在该时刻可否生效，以及可能中断的名称和地址。配置了就绪公钥时还按服务列出候选的 `pending`、`carrying`、`enabled`、`withdrawn`、`lapsed`、`ended`、`retired` 状态，以及 `pendingOwners`。预览不提交状态。
+- `activate --serial <候选> --expects <当前或none>` 只在候选有效窗口内生效，要求当前版本仍和操作时的预期一致。值班员可以重试已成功的同一请求。旧版只留历史，无法重新激活。切换时仅把旧版仍可兑现的承诺（`legacy`）按原边界带入候选。
 - `withdraw --serial <当前> --reason <原因>` 撤下当前策略。原因可用 `operator-stop`、`event-ended` 或 `configuration-error`。到期也停止服务，首次观察到到期时会持久登记。新查询无法用旧版本回退。已发出的 DNS 缓存应由客户端按 TTL 失效，撤回无法远程删除客户端持有的回答。
 - `status` 给出当前和候选的摘要和状态，`revision --serial <序号>` 给出历史版本及其活动。 `explain --profile <分区> --name <名称>` 给本地运维解释该查询的授权后缀和记录窗口，`changes --after <事件号> --limit <数量>` 按事件顺序翻页。
 - `counters --from <UTC毫秒> --through <UTC毫秒>` 查询最近 72 小时内按分钟、策略代、分区、传输和解析决定聚合的计数。可选 `--profile`。统计不含查询名称与客户端地址，按批提交。宕机可能丢失尚未提交的计数。 `audit` 校验持久策略签名及其生命周期记录，出现不一致时返回非零退出。
 - 业务判断依赖解析台的可信本机时间。运行期间或相对上一次持久策略变化发现时间回拨时，会返回服务不可用。没有观察到的回拨无法从离线数据库独立推定。
+
+## 现场服务就绪
+
+解析台配置 `--readiness-key <PEM>`（可多次，至少一把）后，新登记的候选即按经登记的就绪事实办理，而不是凭目录生效时间整版上线。未配置该参数时仍按目录窗口整版办理；已按就绪办理的版本在重启后仍保有登记。每项确认与撤回都随其签名和登记时间持久保存，`audit` 会核对事件与登记记录。负责人以自己的 Ed25519 密钥签发确认：
+
+- `attest-sign` 签发的确认绑定 `station`、`profile`、`name`、候选 `serial` 与候选 `policyDigest`，并列出实际可承接的 `addresses`（须为候选同名记录的地址子集）、`readyAt`、`expiresAt`、`issuedAt` 与 `issuer`。旧版本的确认或其地址不能自动放行同名新服务。
+- `attest --input <已签名确认>` 登记到当前候选或已按就绪办理的当前版本。`readyAt` 可晚于登记；登记本身不改变候选可达状态，也不等同于启用。已被撤回的确认不能重放。
+- `stop-sign` / `stop --input <已签名撤回>` 由负责人撤回一项确认，原因可用 `service-stopped`、`address-changed` 或 `event-ended`。撤回按 `at` 生效，已停止的确认无法重新上线，旧票据亦不能复活。
+- `exposure --at <UTC毫秒>` 按服务给出当前与候选的 `pending`（尚未确认）、`carrying`（沿用旧承诺且未越界）、`enabled`（正式启用）、`withdrawn`（已撤回）、`lapsed`（确认已失效）、`ended`、`retired`，以及 `pendingOwners` 和每项依据的 `issuer`、边界 `until`。
+- 只有 `enabled` 用确认地址作答；`carrying` 仅在旧承诺自身的结束时间内按原地址作答，超出即不可用。`pending`、`withdrawn`、`lapsed` 及已 `retired` 的名称返回 NXDOMAIN。回答依据记入 `explain` 的 `basis` 与 `boundary`，并在计数中以 `answer-attested` 或 `answer-legacy` 区分。
 
 DNS 查询使用 IN 类，支持 A 地址记录。授权范围内不存在当前记录时返回 NXDOMAIN。记录存在而类型不适用时返回空成功。越界或分区未启用时返回 REFUSED。没有有效策略时返回 SERVFAIL。UDP 使用 512 字节预算或合法 EDNS 预算，最大 1232 字节，超出时保留完整问题并设置截断位，客户端可通过 TCP 取得完整地址集。`query` 默认自动重试，也可用 `--transport` 指定传输。

@@ -4,12 +4,14 @@ import { parseArgs } from 'node:util';
 import { ask } from '../dns/client.js';
 import { launchProfiles } from '../dns/transport.js';
 import { signPolicy } from '../policy/document.js';
+import { signAttestation, signWithdrawal } from '../policy/readiness.js';
 import { check, id, MAX_SERIAL, MAX_MILLIS, textNumber } from '../policy/shape.js';
 import { createStation } from '../station/service.js';
 
 const string = { type: 'string' };
-const stationOptions = { database: string, station: string, 'public-key': string };
-const stationFields = Object.keys(stationOptions);
+const stationOptions = { database: string, station: string, 'public-key': string,
+  'readiness-key': { ...string, multiple: true } };
+const stationFields = ['database', 'station', 'public-key'];
 
 function readBounded(path, cap) {
   const handle = openSync(path, 'r');
@@ -60,10 +62,24 @@ function stationFor(values) {
   return createStation({
     database: values.database, name: values.station,
     key: createPublicKey(readBounded(values['public-key'], 8192)),
+    readinessKeys: (values['readiness-key'] ?? []).map((path) =>
+      createPublicKey(readBounded(path, 8192))),
   });
 }
 
 const tasks = {
+  attest: {
+    options: { input: string }, mandatory: ['input'],
+    run: (station, args) => station.attest(jsonFile(args.input)),
+  },
+  stop: {
+    options: { input: string }, mandatory: ['input'],
+    run: (station, args) => station.stop(jsonFile(args.input)),
+  },
+  exposure: {
+    options: { at: string }, mandatory: ['at'],
+    run: (station, args) => station.exposure(time(args.at, 'at')),
+  },
   stage: {
     options: { input: string }, mandatory: ['input'],
     run: (station, args) => station.stage(jsonFile(args.input)),
@@ -178,21 +194,24 @@ async function query(args) {
   }));
 }
 
-function sign(args) {
+const signers = { sign: signPolicy, 'attest-sign': signAttestation, 'stop-sign': signWithdrawal };
+
+function sign(command, args) {
   const values = flags(args, { input: string, 'private-key': string }, ['input', 'private-key']);
-  output(signPolicy(jsonFile(values.input), createPrivateKey(readBounded(values['private-key'], 8192))));
+  output(signers[command](jsonFile(values.input),
+    createPrivateKey(readBounded(values['private-key'], 8192))));
 }
 
 try {
   const [command, ...args] = process.argv.slice(2);
   if (!command || command === '--help') {
-    process.stdout.write('展区 DNS 解析台: serve | sign | query | stage | activate | withdraw | status | changes | counters | preview | revision | explain | audit\n');
+    process.stdout.write('展区 DNS 解析台: serve | sign | attest-sign | stop-sign | attest | stop | exposure | query | stage | activate | withdraw | status | changes | counters | preview | revision | explain | audit\n');
   } else if (command === 'serve') {
     await serve(args);
   } else if (command === 'query') {
     await query(args);
-  } else if (command === 'sign') {
-    sign(args);
+  } else if (Object.hasOwn(signers, command)) {
+    sign(command, args);
   } else if (Object.hasOwn(tasks, command)) {
     admin(command, args);
   } else {

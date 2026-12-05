@@ -11,6 +11,17 @@ const responses = new Map([
   ['name-unavailable', 'No live record is present in this profile'],
   ['type-unavailable', 'The name is live but this record type is not supported'],
   ['answer', 'The requested address set is eligible under the active policy'],
+  ['answer-attested', 'Answering on a registered readiness confirmation for this address set'],
+  ['answer-legacy', 'Answering only within the live boundary carried from the prior version'],
+  ['service-pending', 'The candidate address set is not confirmed ready yet'],
+  ['service-withdrawn', 'The readiness confirmation was retracted; the service is stopped'],
+  ['service-lapsed', 'The readiness confirmation has lapsed and no live boundary remains'],
+]);
+
+const bases = new Map([
+  ['attestation', 'The address set was confirmed for this profile, name and candidate'],
+  ['legacy', 'Addresses remain from the prior commitment inside its own end boundary'],
+  ['none', 'No current commitment; addresses are not available'],
 ]);
 
 function scope(document, profile, name, at) {
@@ -23,7 +34,7 @@ function scope(document, profile, name, at) {
   };
 }
 
-export function explain(q, identity, options, at) {
+export function explain(q, identity, options, at, plan = null) {
   const profile = id(options.profile, 'profile');
   const name = hostname(options.name, 'name');
   const type = integer(options.type, 1, 65535, 'type');
@@ -32,7 +43,7 @@ export function explain(q, identity, options, at) {
     const state = q.station();
     const active = verifiedActive(q, identity, state.active);
     const window = active && { from: active.document.notBefore, through: active.document.notAfter };
-    const compiled = active && window.from <= at ? loadDirectory(active.document) : null;
+    const compiled = active && window.from <= at ? loadDirectory(active.document, plan ?? {}) : null;
     const outcome = at < state.last_change
       ? { reason: 'clock-regression', rcode: 2, addresses: [], authoritative: false, ttl: 0 }
       : decide(compiled, profile, { name, type, klass: 1 }, at);
@@ -41,6 +52,8 @@ export function explain(q, identity, options, at) {
       activeSerial: state.active, stagedSerial: state.staged, window,
       selection: active ? scope(active.document, profile, name, at) : null,
       reason: outcome.reason, detail: responses.get(outcome.reason),
+      basis: outcome.basis ?? 'none', basisDetail: bases.get(outcome.basis ?? 'none'),
+      boundary: outcome.until ?? null, issuer: outcome.issuer ?? null,
       response: { code: outcome.rcode, addresses: outcome.addresses, ttl: outcome.ttl },
     };
   });
